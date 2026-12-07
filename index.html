@@ -162,6 +162,7 @@ select{background:var(--surface);border:1px solid var(--line);border-radius:6px;
     </div>
   </div>
   <div class="tools" style="position:relative">
+    <span class="note" id="syncNote" aria-live="polite"></span>
     <button class="btn" id="openGlossary" type="button">용어 사전</button>
     <button class="btn" id="themeBtn" type="button" aria-label="화면 테마 바꾸기">테마</button>
     <button class="btn" id="fsBtn" type="button">몰입 화면</button>
@@ -316,21 +317,23 @@ select{background:var(--surface);border:1px solid var(--line);border-radius:6px;
     <span class="ctitle" id="authTitle">자타에 입장</span>
     <button class="x" id="closeAuth" type="button" aria-label="닫기">✕</button>
   </div>
-  <div class="tabs" role="tablist" style="display:flex">
+  <div class="tabs" id="authTabs" role="tablist" style="display:flex">
     <button class="tab" role="tab" data-auth="login" aria-selected="true" type="button" style="flex:1">로그인</button>
     <button class="tab" role="tab" data-auth="signup" aria-selected="false" type="button" style="flex:1">회원가입</button>
   </div>
   <form id="authForm" autocomplete="on" novalidate>
     <div class="field" id="nameField" hidden><label for="aName">표시 이름</label><input class="in" id="aName" maxlength="12" autocomplete="nickname" placeholder="예: 영실"></div>
-    <div class="field"><label for="aId">아이디</label><input class="in" id="aId" maxlength="16" autocomplete="username" placeholder="영문·숫자 3~16자"></div>
+    <div class="field" id="emailField"><label for="aEmail">이메일</label><input class="in" id="aEmail" type="email" maxlength="80" autocomplete="email" placeholder="name@example.com"></div>
     <div class="field"><label for="aPw">비밀번호</label><input class="in" id="aPw" type="password" autocomplete="current-password" placeholder="8자 이상"></div>
     <div class="field" id="pw2Field" hidden><label for="aPw2">비밀번호 확인</label><input class="in" id="aPw2" type="password" autocomplete="new-password"></div>
     <div class="err" id="authErr" role="alert"></div>
+    <button class="link" id="forgotBtn" type="button" style="margin-top:2px">비밀번호를 잊었어요</button>
     <button class="go" id="authSubmit" type="submit" style="width:100%;margin-top:8px">로그인</button>
     <button class="ghost" id="guestBtn" type="button" style="width:100%;margin-top:8px;padding:11px">로그인 없이 계속하기</button>
-    <p class="note" style="margin-top:12px">계정과 기록은 이 기기의 브라우저에만 저장돼요. 다른 기기와는 연결되지 않고, 비밀번호를 잊으면 되찾을 수 없습니다.</p>
+    <p class="note" style="margin-top:12px">가입하면 과목과 공부 기록이 서버에 저장돼서 다른 기기에서 로그인해도 이어져요. 손님으로 쓰면 이 기기에만 저장됩니다.</p>
   </form>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
@@ -396,29 +399,45 @@ document.addEventListener("keydown",e=>{
   if(t&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openGlossary(t.dataset.term)}
 });
 
-/* ---------- 계정 (이 기기 브라우저에 저장) ---------- */
-const ACC_KEY="jata.accounts.v2",SES_KEY="jata.session",DATA_KEY="jata.data.";
-let session=S.get(SES_KEY)||"guest";
-function accounts(){try{return JSON.parse(S.get(ACC_KEY)||"{}")}catch(e){return {}}}
-function b64(buf){let s="";new Uint8Array(buf).forEach(b=>s+=String.fromCharCode(b));return btoa(s)}
-function unb64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
-async function derive(pw,salt){
-  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveBits"]);
-  return b64(await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:150000,hash:"SHA-256"},key,256));
+/* ---------- 계정 (Supabase) ---------- */
+const SB_URL="https://sauuoyiysftecvlhbhjp.supabase.co";
+const SB_KEY="sb_publishable_4X-MOVU8KRJX9uEHt3jd4A_POMK1ZJn";
+const DATA_KEY="jata.data.";
+let sb=null,user=null,session="guest",cloudReady=false;
+try{if(window.supabase&&window.supabase.createClient)sb=window.supabase.createClient(SB_URL,SB_KEY)}catch(e){sb=null}
+function syncNote(t){$("syncNote").textContent=t||""}
+function userName(){return user?((user.user_metadata&&user.user_metadata.name)||(user.email||"").split("@")[0]):""}
+function redirectUrl(){return /^https?:/.test(location.protocol)?location.origin+location.pathname:undefined}
+function authMsg(e){
+  const m=String((e&&e.message)||"").toLowerCase(),c=String((e&&e.code)||"");
+  if(c==="invalid_credentials"||m.includes("invalid login"))return "이메일 또는 비밀번호가 맞지 않아요.";
+  if(c==="email_not_confirmed"||m.includes("not confirmed"))return "메일 인증이 아직이에요. 받은 편지함의 확인 링크를 눌러 주세요.";
+  if(c.includes("rate_limit")||m.includes("rate limit"))return "요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.";
+  if(c==="user_already_exists")return "이미 가입된 이메일이에요. 로그인해 주세요.";
+  if(c==="weak_password"||m.includes("password"))return "비밀번호를 더 길고 복잡하게 만들어 주세요.";
+  if(m.includes("fetch")||m.includes("network"))return "인터넷 연결을 확인해 주세요.";
+  return "처리 중 문제가 생겼어요. 잠시 뒤 다시 시도해 주세요.";
 }
 let authMode="login";
 function setAuthMode(m){
   authMode=m;
   document.querySelectorAll("[data-auth]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.auth===m)));
-  $("nameField").hidden=m!=="signup";$("pw2Field").hidden=m!=="signup";
-  $("authSubmit").textContent=m==="signup"?"가입하고 시작":"로그인";
-  $("aPw").autocomplete=m==="signup"?"new-password":"current-password";
-  $("authErr").textContent="";
+  $("authTabs").hidden=m==="reset";
+  $("nameField").hidden=m!=="signup";
+  $("emailField").hidden=m==="reset";
+  $("pw2Field").hidden=m==="login";
+  $("forgotBtn").hidden=m!=="login";
+  $("guestBtn").hidden=m==="reset";
+  $("authTitle").textContent=m==="reset"?"새 비밀번호 설정":"자타에 입장";
+  $("authSubmit").textContent=m==="signup"?"가입하기":m==="reset"?"비밀번호 바꾸기":"로그인";
+  $("aPw").autocomplete=m==="login"?"current-password":"new-password";
+  $("authErr").textContent="";$("authErr").style.color="";
 }
+function authInfo(t){const e=$("authErr");e.style.color="var(--cela)";e.textContent=t}
 function openAuth(m){
-  lastFocusEl=document.activeElement;setAuthMode(m||"login");
-  $("authForm").reset();$("authModal").classList.add("open");$("scrim").classList.add("open");
-  setTimeout(()=>$((m==="signup")?"aName":"aId").focus(),50);
+  lastFocusEl=document.activeElement;$("authForm").reset();setAuthMode(m||"login");
+  $("authModal").classList.add("open");$("scrim").classList.add("open");
+  setTimeout(()=>$(m==="signup"?"aName":m==="reset"?"aPw":"aEmail").focus(),50);
 }
 function closeAuth(){
   $("authModal").classList.remove("open");
@@ -428,59 +447,60 @@ function closeAuth(){
 document.querySelectorAll("[data-auth]").forEach(b=>b.addEventListener("click",()=>setAuthMode(b.dataset.auth)));
 $("closeAuth").addEventListener("click",closeAuth);
 $("scrim").addEventListener("click",()=>{closeAuth();closeGlossary()});
-$("guestBtn").addEventListener("click",()=>{closeAuth();switchUser("guest")});
+$("guestBtn").addEventListener("click",closeAuth);
+$("forgotBtn").addEventListener("click",async()=>{
+  const err=$("authErr"),email=$("aEmail").value.trim().toLowerCase();
+  err.style.color="";err.textContent="";
+  if(!sb){err.textContent="로그인 서버에 연결하지 못했어요.";return}
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){err.textContent="위 칸에 이메일을 먼저 적어 주세요.";return}
+  try{const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:redirectUrl()});if(error)throw error;
+    authInfo("가입된 이메일이라면 재설정 링크를 보냈어요. 메일함을 확인해 주세요.")}
+  catch(x){err.textContent=authMsg(x)}
+});
 $("authForm").addEventListener("submit",async e=>{
   e.preventDefault();
-  const err=$("authErr"),id=$("aId").value.trim().toLowerCase(),pw=$("aPw").value;
-  err.textContent="";
-  if(!(window.crypto&&crypto.subtle)){err.textContent="이 브라우저에서는 계정을 만들 수 없어요. ‘로그인 없이 계속하기’를 이용해 주세요.";return}
-  if(!/^[a-z0-9]{3,16}$/.test(id)){err.textContent="아이디는 영문·숫자 3~16자로 입력해 주세요.";return}
+  const err=$("authErr"),email=$("aEmail").value.trim().toLowerCase(),pw=$("aPw").value;
+  err.style.color="";err.textContent="";
+  if(!sb){err.textContent="로그인 서버에 연결하지 못했어요. 인터넷을 확인하거나 ‘로그인 없이 계속하기’를 이용해 주세요.";return}
+  if(authMode!=="reset"&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){err.textContent="이메일 주소를 확인해 주세요.";return}
   if(pw.length<8){err.textContent="비밀번호는 8자 이상이어야 해요.";return}
-  const acc=accounts();
+  if(authMode!=="login"&&pw!==$("aPw2").value){err.textContent="비밀번호 확인이 일치하지 않아요.";return}
   $("authSubmit").disabled=true;
   try{
     if(authMode==="signup"){
-      const name=$("aName").value.trim()||id;
-      if(pw!==$("aPw2").value){err.textContent="비밀번호 확인이 일치하지 않아요.";return}
-      if(acc[id]){err.textContent="이미 사용 중인 아이디예요.";return}
-      const salt=crypto.getRandomValues(new Uint8Array(16));
-      acc[id]={name,salt:b64(salt),hash:await derive(pw,salt),created:Date.now()};
-      if(!S.set(ACC_KEY,JSON.stringify(acc))){err.textContent="이 브라우저에서는 저장이 막혀 있어 가입할 수 없어요.";return}
-      closeAuth();switchUser(id);banner(name+"님, 물길이 열렸습니다");
+      const name=$("aName").value.trim()||email.split("@")[0];
+      const {data,error}=await sb.auth.signUp({email,password:pw,options:{data:{name},emailRedirectTo:redirectUrl()}});
+      if(error)throw error;
+      if(data.user&&data.user.identities&&data.user.identities.length===0){err.textContent="이미 가입된 이메일이에요. 로그인해 주세요.";return}
+      if(data.session){closeAuth();await enterUser(data.session.user);banner(name+"님, 물길이 열렸습니다")}
+      else{setAuthMode("login");$("aEmail").value=email;authInfo("확인 메일을 보냈어요. 메일의 링크를 누른 뒤 로그인해 주세요.")}
+    }else if(authMode==="reset"){
+      const {error}=await sb.auth.updateUser({password:pw});if(error)throw error;
+      closeAuth();banner("비밀번호를 바꿨어요");
+      const {data}=await sb.auth.getSession();if(data&&data.session&&!user)await enterUser(data.session.user);
     }else{
-      const a=acc[id];
-      if(!a||await derive(pw,unb64(a.salt))!==a.hash){err.textContent="아이디 또는 비밀번호가 맞지 않아요.";return}
-      closeAuth();switchUser(id);banner(a.name+"님, 다시 오셨네요");
+      const {data,error}=await sb.auth.signInWithPassword({email,password:pw});if(error)throw error;
+      closeAuth();await enterUser(data.user);banner(userName()+"님, 다시 오셨네요");
     }
-  }catch(x){err.textContent="처리 중 문제가 생겼어요. 잠시 뒤 다시 시도해 주세요."}
+  }catch(x){err.textContent=authMsg(x)}
   finally{$("authSubmit").disabled=false}
 });
 function renderAccount(){
-  const acc=accounts(),menu=$("accountMenu");menu.textContent="";
+  const menu=$("accountMenu");menu.textContent="";
   const lab=$("accountLabel");lab.textContent="";
-  if(session!=="guest"&&acc[session]){
-    const av=document.createElement("span");av.className="avatar";av.textContent=acc[session].name.slice(0,1);
-    const nm=document.createElement("span");nm.textContent=acc[session].name;
+  if(user){
+    const av=document.createElement("span");av.className="avatar";av.textContent=(userName()||"?").slice(0,1);
+    const nm=document.createElement("span");nm.textContent=userName();
     lab.append(av,nm);lab.style.display="inline-flex";lab.style.gap="7px";lab.style.alignItems="center";
-    const who=document.createElement("div");who.className="who";who.textContent="@"+session;menu.appendChild(who);
-    const out=document.createElement("button");out.type="button";out.textContent="로그아웃";out.onclick=()=>{menu.classList.remove("open");switchUser("guest");banner("로그아웃했어요")};
-    const del=document.createElement("button");del.type="button";del.textContent="계정과 기록 삭제";
-    del.onclick=()=>{
-      if(del.dataset.arm!=="1"){del.dataset.arm="1";del.textContent="한 번 더 누르면 삭제돼요";del.style.color="var(--seal)";setTimeout(()=>{del.dataset.arm="";del.textContent="계정과 기록 삭제";del.style.color=""},3500);return}
-      const a=accounts();delete a[session];S.set(ACC_KEY,JSON.stringify(a));S.del(DATA_KEY+session);menu.classList.remove("open");switchUser("guest");banner("계정을 삭제했어요");
-    };
-    menu.append(out,del);
-  }else{
-    lab.style.display="";lab.textContent="로그인 · 가입";
-    const g=document.createElement("div");g.className="who";g.textContent="지금은 손님으로 기록 중이에요";menu.appendChild(g);
-    const a=document.createElement("button");a.type="button";a.textContent="로그인";a.onclick=()=>{menu.classList.remove("open");openAuth("login")};
-    const b=document.createElement("button");b.type="button";b.textContent="회원가입";b.onclick=()=>{menu.classList.remove("open");openAuth("signup")};
-    menu.append(a,b);
-  }
+    const who=document.createElement("div");who.className="who";who.textContent=user.email||"";menu.appendChild(who);
+    const out=document.createElement("button");out.type="button";out.textContent="로그아웃";
+    out.onclick=()=>{menu.classList.remove("open");signOutUser()};
+    menu.appendChild(out);
+  }else{lab.style.display="";lab.textContent="로그인 · 가입"}
 }
 $("accountBtn").addEventListener("click",e=>{
   e.stopPropagation();
-  if(session==="guest"&&!Object.keys(accounts()).length){openAuth("signup");return}
+  if(!user){openAuth("login");return}
   const m=$("accountMenu");m.classList.toggle("open");$("accountBtn").setAttribute("aria-expanded",String(m.classList.contains("open")));
 });
 document.addEventListener("click",e=>{if(!e.target.closest("#accountMenu")&&!e.target.closest("#accountBtn"))$("accountMenu").classList.remove("open")});
@@ -498,8 +518,7 @@ $("themeBtn").addEventListener("click",()=>{
 "use strict";
 /* ---------- 데이터 ---------- */
 const DEFAULT_SUBS=()=>[["국어",0],["수학",1],["영어",2],["탐구",3]].map(([n,i])=>({id:"s"+i,name:n,seconds:0,color:COLORS[i]}));
-function loadData(uid){
-  let d=null;try{d=JSON.parse(S.get(DATA_KEY+uid)||"null")}catch(e){}
+function normalize(d){
   const today=todayKey();
   const subs=d&&Array.isArray(d.subjects)&&d.subjects.length?d.subjects:DEFAULT_SUBS();
   const fresh=!d||d.date!==today;
@@ -512,21 +531,60 @@ function loadData(uid){
     history:d&&d.history&&typeof d.history==="object"?d.history:{}
   };
 }
+function loadLocal(uid){let d=null;try{d=JSON.parse(S.get(DATA_KEY+uid)||"null")}catch(e){}return normalize(d)}
 const state={mode:"countdown",target:25*60,elapsed:0,running:false,lastWall:0,rem:0,sound:"mute",lastDropSec:-1,rolling:false,
   date:"",bellCount:0,goalHours:3,selectedId:"",subjects:[],history:{}};
 function applyData(d){Object.assign(state,{date:d.date,bellCount:d.bellCount,goalHours:d.goalHours,selectedId:d.selectedId,subjects:d.subjects,history:d.history});
   if(!state.subjects.some(s=>s.id===state.selectedId))state.selectedId=state.subjects[0].id}
 const total=()=>state.subjects.reduce((a,s)=>a+s.seconds,0);
+function snapshot(){return{date:state.date,bellCount:state.bellCount,goalHours:state.goalHours,selectedId:state.selectedId,subjects:state.subjects,history:state.history}}
 function persist(){
   state.history[state.date]=total();
   const keys=Object.keys(state.history).sort();while(keys.length>30)delete state.history[keys.shift()];
-  S.set(DATA_KEY+session,JSON.stringify({date:state.date,bellCount:state.bellCount,goalHours:state.goalHours,selectedId:state.selectedId,subjects:state.subjects,history:state.history}));
+  S.set(DATA_KEY+session,JSON.stringify(snapshot()));
+  scheduleCloud();
 }
-function switchUser(uid){
-  state.running=false;state.elapsed=0;state.rem=0;state.lastDropSec=-1;
-  persist();session=uid;S.set(SES_KEY,uid);applyData(loadData(uid));
+
+/* ---------- 클라우드 저장 ---------- */
+let cloudTimer=0;
+function scheduleCloud(){if(!sb||!user||!cloudReady||cloudTimer)return;cloudTimer=setTimeout(pushCloud,5000)}
+async function pushCloud(){
+  clearTimeout(cloudTimer);cloudTimer=0;
+  if(!sb||!user||!cloudReady)return;
+  try{
+    const {error}=await sb.from("jata_data").upsert({user_id:user.id,data:snapshot(),updated_at:new Date().toISOString()});
+    if(error)throw error;
+    const n=new Date();syncNote("저장됨 "+pad(n.getHours())+":"+pad(n.getMinutes()));
+  }catch(e){syncNote("저장 실패 · 다시 시도 중");if(!cloudTimer)cloudTimer=setTimeout(pushCloud,15000)}
+}
+function resetRun(){state.running=false;state.elapsed=0;state.rem=0;state.lastDropSec=-1}
+async function enterUser(u){
+  if(user&&user.id===u.id)return;
+  resetRun();persist();
+  user=u;session=u.id;cloudReady=false;syncNote("불러오는 중…");
+  let cloud=null,ok=true;
+  try{
+    const {data,error}=await sb.from("jata_data").select("data").eq("user_id",u.id).maybeSingle();
+    if(error)throw error;cloud=data&&data.data;
+  }catch(e){ok=false}
+  applyData(cloud&&typeof cloud==="object"&&Object.keys(cloud).length?normalize(cloud):loadLocal(session));
+  cloudReady=ok;
+  syncNote(ok?"":"서버에 연결하지 못해 이 기기에만 저장 중");
+  if(ok)pushCloud();
   renderAccount();renderSubjects();renderStats();renderControls();
 }
+function goGuest(){
+  resetRun();persist();
+  clearTimeout(cloudTimer);cloudTimer=0;user=null;cloudReady=false;session="guest";syncNote("");
+  applyData(loadLocal("guest"));renderAccount();renderSubjects();renderStats();renderControls();
+}
+async function signOutUser(){
+  await pushCloud();
+  try{await sb.auth.signOut()}catch(e){}
+  if(user){goGuest();banner("로그아웃했어요")}
+}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)pushCloud()});
+addEventListener("pagehide",()=>{pushCloud()});
 
 /* ---------- 소리 ---------- */
 let ac=null,noiseSrc=null,noiseGain=null;
@@ -720,10 +778,16 @@ document.addEventListener("keydown",e=>{
 
 /* ---------- 시작 ---------- */
 (function init(){
-  if(session!=="guest"&&!accounts()[session])session="guest";
-  applyData(loadData(session));buildHours();
+  applyData(loadLocal("guest"));buildHours();
   renderAccount();renderSubjects();renderStats();renderControls();renderHours();
   setInterval(tick,250);tick();requestAnimationFrame(frame);
+  if(sb){
+    sb.auth.onAuthStateChange(ev=>{
+      if(ev==="PASSWORD_RECOVERY")setTimeout(()=>openAuth("reset"),0);
+      else if(ev==="SIGNED_OUT"&&user)setTimeout(goGuest,0);
+    });
+    sb.auth.getSession().then(r=>{if(r&&r.data&&r.data.session)enterUser(r.data.session.user)}).catch(()=>{});
+  }
 })();
 </script>
 </body>
